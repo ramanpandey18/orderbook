@@ -1,12 +1,12 @@
-"""Best-effort Redis cache and RabbitMQ event publisher integrations.
+"""Redis cache and RabbitMQ event publisher integrations.
 
-The database remains authoritative. A broker outage must not silently roll back a
-committed order; production systems should replace best-effort publishing with a
-transactional outbox and a dedicated publisher worker.
+The database remains authoritative. Orders enqueue events in the transactional
+outbox; the dedicated publisher worker calls ``publish_event``. A broker outage
+therefore delays delivery instead of rolling back a committed order. Delivery is
+at-least-once and consumers deduplicate on ``event_id``.
 """
 import json
 import logging
-from decimal import Decimal
 from typing import Any
 
 try:
@@ -106,19 +106,18 @@ def publish_event(event_type: str, payload: dict) -> bool:
         channel.queue_bind(queue="exchange.events", exchange="exchange.events", routing_key="#")
         channel.confirm_delivery()
         message = {"event_type": event_type, "payload": payload}
-        return bool(channel.basic_publish(
+        # basic_publish raises NackError/UnroutableError on failure when confirms
+        # are enabled; otherwise it returns None, so do not use its return value.
+        channel.basic_publish(
             exchange="exchange.events", routing_key=event_type.lower(),
             body=json.dumps(message, default=str),
             properties=pika.BasicProperties(delivery_mode=2, content_type="application/json"),
             mandatory=True,
-        ))
+        )
+        return True
     except Exception:
         logger.warning("RabbitMQ publish failed for %s", event_type, exc_info=True)
         return False
     finally:
         if connection is not None and connection.is_open:
             connection.close()
-
-
-def decimal_json(value: Decimal) -> str:
-    return format(value, "f")

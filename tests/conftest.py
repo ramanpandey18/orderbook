@@ -30,12 +30,13 @@ if test_database_url.rstrip("/").endswith("/exchange"):
 # Set this before importing app modules, because they create the engine
 # when app.db.session is imported.
 os.environ["DATABASE_URL"] = test_database_url
+# Tests drive order placement directly and do not need the cross-process lease.
+os.environ["ENFORCE_SINGLE_WRITER"] = "false"
 
-from app.db.session import Base, engine
 from app.api.deps import get_db
+from app.db.session import Base, engine
 from app.main import app
 from app.services.runtime import matching_engine
-
 
 TestSession = sessionmaker(
     bind=engine,
@@ -52,7 +53,7 @@ def client():
 
     try:
         with TestSession() as db:
-            from app.domain.models import Market, User, UserAccount
+            from app.domain.models import LedgerEntry, Market, User, UserAccount
 
             db.add_all([
                 User(id=1, name="Harrie"),
@@ -64,8 +65,10 @@ def client():
                     symbol="BTC-INR",
                     base_asset="BTC",
                     quote_asset="INR",
+                    active=True,
                 )
             )
+            db.flush()
             db.add_all([
                 UserAccount(
                     user_id=1, asset="INR",
@@ -83,6 +86,20 @@ def client():
                     user_id=2, asset="BTC",
                     balance=10, locked=0,
                 ),
+            ])
+            db.flush()
+            db.add_all([
+                LedgerEntry(
+                    user_id=user_id, asset=asset, dimension="BALANCE",
+                    entry_type="DEPOSIT", amount=amount,
+                    reference="seed", note="Opening balance",
+                )
+                for user_id, asset, amount in (
+                    (1, "INR", 10000000),
+                    (1, "BTC", 10),
+                    (2, "INR", 10000000),
+                    (2, "BTC", 10),
+                )
             ])
             db.commit()
 
@@ -102,3 +119,13 @@ def client():
     finally:
         app.dependency_overrides.clear()
         matching_engine.reset()
+
+
+@pytest.fixture()
+def db(client):
+    """A session against the same seeded test database used by the API fixture."""
+    session = TestSession()
+    try:
+        yield session
+    finally:
+        session.close()

@@ -132,11 +132,12 @@ def test_trade_and_cancel_create_correct_ledger_entries(client):
     ]
 
     assert {
-        (entry["asset"], entry["entry_type"], float(entry["amount"]))
+        (entry["asset"], entry["dimension"], entry["entry_type"], float(entry["amount"]))
         for entry in buyer_trade_entries
     } == {
-        ("INR", "TRADE_DEBIT", -20.0),
-        ("BTC", "TRADE_CREDIT", 0.2),
+        ("INR", "LOCKED", "LOCK_RELEASE", -20.0),
+        ("INR", "BALANCE", "TRADE_DEBIT", -20.0),
+        ("BTC", "BALANCE", "TRADE_CREDIT", 0.2),
     }
 
     seller_ledger = client.get(
@@ -149,11 +150,12 @@ def test_trade_and_cancel_create_correct_ledger_entries(client):
     ]
 
     assert {
-        (entry["asset"], entry["entry_type"], float(entry["amount"]))
+        (entry["asset"], entry["dimension"], entry["entry_type"], float(entry["amount"]))
         for entry in seller_trade_entries
     } == {
-        ("BTC", "TRADE_DEBIT", -0.2),
-        ("INR", "TRADE_CREDIT", 20.0),
+        ("BTC", "LOCKED", "LOCK_RELEASE", -0.2),
+        ("BTC", "BALANCE", "TRADE_DEBIT", -0.2),
+        ("INR", "BALANCE", "TRADE_CREDIT", 20.0),
     }
 
     seller_unreserve_entries = [
@@ -163,7 +165,8 @@ def test_trade_and_cancel_create_correct_ledger_entries(client):
     ]
 
     assert len(seller_unreserve_entries) == 1
-    assert float(seller_unreserve_entries[0]["amount"]) == 0.3
+    assert seller_unreserve_entries[0]["dimension"] == "LOCKED"
+    assert float(seller_unreserve_entries[0]["amount"]) == -0.3
 
 
 def test_idempotency_key_reuses_existing_order(client):

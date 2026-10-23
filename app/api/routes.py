@@ -1,16 +1,19 @@
-from decimal import Decimal
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
-
 
 from app.api.deps import get_db
 from app.domain.models import LedgerEntry, Market, Order, Trade, UserAccount
-from app.domain.schemas import (AccountResponse, MarketDepthResponse, OrderResponse,
-                                PlaceOrderRequest, TradeResponse)
-from app.services.order_service import ExchangeError, OrderService
-from app.services.runtime import matching_engine, order_service
+from app.domain.schemas import (
+    AccountResponse,
+    MarketDepthResponse,
+    OrderResponse,
+    PlaceOrderRequest,
+    TradeResponse,
+)
 from app.services.integrations import cache_get, cache_set, rabbitmq_ping, redis_ping
+from app.services.order_service import ExchangeError
+from app.services.runtime import matching_engine, order_service
 
 router = APIRouter()
 
@@ -29,10 +32,42 @@ def handle_exchange_error(fn):
         raise HTTPException(exc.status_code, exc.message) from exc
 
 
+@router.get("/health/live")
+def health_live():
+    # Liveness: the process is up. No dependencies are checked.
+    return {"status": "ok"}
+
+
+@router.get("/health/ready")
+def health_ready(db: Session = Depends(get_db)):
+    # Readiness: the process can serve traffic (database reachable).
+    db.execute(text("SELECT 1"))
+    return {
+        "status": "ok",
+        "services": {
+            "database": "ok",
+            "redis": "ok" if redis_ping() else "unavailable",
+            "rabbitmq": "ok" if rabbitmq_ping() else "unavailable",
+        },
+    }
+
+
 @router.get("/health")
-def health():
-    return {"status": "ok", "services": {"api": "ok", "redis": "ok" if redis_ping() else "unavailable",
-            "rabbitmq": "ok" if rabbitmq_ping() else "unavailable"}}
+def health(db: Session = Depends(get_db)):
+    database = "ok"
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        database = "unavailable"
+    return {
+        "status": "ok" if database == "ok" else "degraded",
+        "services": {
+            "api": "ok",
+            "database": database,
+            "redis": "ok" if redis_ping() else "unavailable",
+            "rabbitmq": "ok" if rabbitmq_ping() else "unavailable",
+        },
+    }
 
 
 @router.get("/markets")
@@ -128,6 +163,7 @@ def accounts(user_id: int = Depends(current_user), db: Session = Depends(get_db)
 def ledger(user_id: int = Depends(current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(LedgerEntry).where(LedgerEntry.user_id == user_id)
                       .order_by(LedgerEntry.id.desc()).limit(100)).all()
-    return [{"id": r.id, "asset": r.asset, "entry_type": r.entry_type,
-             "amount": r.amount, "reference": r.reference, "note": r.note,
+    return [{"id": r.id, "asset": r.asset, "dimension": r.dimension,
+             "entry_type": r.entry_type, "amount": r.amount,
+             "reference": r.reference, "note": r.note,
              "created_at": r.created_at} for r in rows]

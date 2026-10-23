@@ -89,6 +89,14 @@ class MatchingEngine:
                         return True
             return False
 
+    def snapshot(self) -> dict[str, list[BookOrder]]:
+        """Return a copy of every resting order, keyed by market symbol."""
+        with self._lock:
+            result: dict[str, list[BookOrder]] = {}
+            for symbol in set(self._bids) | set(self._asks):
+                result[symbol] = list(self._bids[symbol]) + list(self._asks[symbol])
+            return result
+
     def depth(self, market: str, limit: int = 20) -> dict:
         with self._lock:
             def aggregate(book, reverse=False):

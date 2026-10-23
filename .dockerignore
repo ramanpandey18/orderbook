@@ -1,0 +1,15 @@
+.venv
+.git
+.gitignore
+.env
+.env.example
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.hypothesis
+.idea
+.DS_Store
+*.db
+tests
+docker-compose.yml
