@@ -40,13 +40,6 @@ def list_markets(db: Session = Depends(get_db)):
     return db.scalars(select(Market).order_by(Market.id)).all()
 
 
-# @router.post("/markets/{market_id}/orders", response_model=OrderResponse, status_code=201)
-# def place_order(market_id: int, body: PlaceOrderRequest, user_id: int = Depends(current_user),
-#                 db: Session = Depends(get_db)):
-#     return handle_exchange_error(lambda: order_service.place(
-#         db, user_id, market_id, body.side, body.qty, body.price
-#     ))
-
 
 @router.post(
     "/markets/{market_id}/orders",
