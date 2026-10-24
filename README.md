@@ -6,9 +6,10 @@ fund reservation, trade settlement, cancellation, market depth, recent trades,
 and an append-only ledger.
 
 > **Safety and scope:** this is a learning/interview project. Do not use it for
-> real money or production trading. Authentication is simulated with
-> `X-User-ID`; balances are seeded demo funds. The matching book is in memory
-> and runs with exactly one API worker.
+> real money or production trading. Authentication uses JWT access tokens and
+> rotating refresh tokens; balances are seeded demo funds. The matching book is
+> in memory and runs with exactly one API worker. The old `X-User-ID` identity
+> header is available only when `ALLOW_DEMO_IDENTITY=true`.
 
 ## What this version guarantees
 
@@ -18,6 +19,15 @@ and an append-only ledger.
 - **Atomic idempotency:** `Idempotency-Key` plus a request hash and a unique
   constraint. Retries with the same payload return the original order; the
   same key with a different payload returns `409`.
+- **Authentication:** Argon2id password hashes, short-lived JWT access tokens,
+  rotating refresh tokens with reuse detection, and `token_version`-based
+  revocation (`/auth/logout-all`).
+- **Admission control:** per-user and per-IP token buckets. Redis provides a
+  shared limiter across instances with an in-process fallback when Redis is
+  unavailable. Denials return `429` with `Retry-After` and `RateLimit-*`.
+- **Observability:** structured JSON logs with request IDs, plus Prometheus
+  metrics for HTTP latency, auth outcomes, rate-limit decisions, orders,
+  trades, and outbox delivery.
 - **Database-enforced invariants:** non-negative balances, `locked <= balance`,
   valid order/trade sides and statuses, `0 <= remaining_qty <= quantity`, and
   ledger dimensions.
@@ -122,22 +132,34 @@ run `alembic upgrade head` before starting the API.
 
 ## Demo data
 
-Two simulated users are seeded:
+Two demo users are seeded:
 
-- User 1: Harrie, 10 BTC and 10,000,000 INR
-- User 2: Bonnie, 10 BTC and 10,000,000 INR
+- User 1: Harrie, `harrie@example.com`, 10 BTC and 10,000,000 INR
+- User 2: Bonnie, `bonnie@example.com`, 10 BTC and 10,000,000 INR
 
-Pass identity with `X-User-ID: 1` or `X-User-ID: 2`. This is **not**
-authentication. Opening balances are written as `DEPOSIT` ledger entries.
+Both use the password `demo-password`. Opening balances are written as
+`DEPOSIT` ledger entries. Register additional users with `/auth/register`.
 
 ## API
+
+### Authenticate
+
+```bash
+TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"harrie@example.com","password":"demo-password"}' \
+  | python -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+```
+
+Use `Authorization: Bearer $TOKEN` on protected endpoints. Access tokens expire
+after 15 minutes; rotate the refresh token at `/auth/refresh`.
 
 ### Place a limit order
 
 ```bash
 curl -X POST http://localhost:8000/markets/1/orders \
   -H 'Content-Type: application/json' \
-  -H 'X-User-ID: 1' \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Idempotency-Key: buy-btc-001' \
   -d '{"side":"BUY","qty":"0.1","price":"100000"}'
 ```
@@ -145,8 +167,13 @@ curl -X POST http://localhost:8000/markets/1/orders \
 ### Place an ask as user 2
 
 ```bash
+BONNIE_TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"bonnie@example.com","password":"demo-password"}' \
+  | python -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+
 curl -X POST http://localhost:8000/markets/1/orders \
-  -H 'Content-Type: application/json' -H 'X-User-ID: 2' \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $BONNIE_TOKEN" \
   -d '{"side":"SELL","qty":"0.05","price":"99000"}'
 ```
 
@@ -155,13 +182,68 @@ curl -X POST http://localhost:8000/markets/1/orders \
 - `GET /health/live` — process liveness
 - `GET /health/ready` — database/readiness
 - `GET /health` — overall dependency status
-- `GET /markets`
-- `GET /markets/1/depth`
-- `GET /markets/1/trades?limit=50`
-- `GET /orders` (user-specific via `X-User-ID`)
+- `GET /metrics` — Prometheus exposition format
+- `POST /auth/register`, `POST /auth/token`, `POST /auth/refresh`
+- `POST /auth/logout`, `POST /auth/logout-all`, `GET /auth/me`
+- `GET /markets` (public)
+- `GET /markets/1/depth` (public)
+- `GET /markets/1/trades?limit=50` (public)
+- `GET /orders` (user-specific)
 - `DELETE /orders/{order_id}` (owner only)
 - `GET /accounts` (user-specific)
 - `GET /ledger` (user-specific, includes `dimension`)
+
+## Authentication and rate limiting
+
+Authentication:
+
+- Passwords are hashed with Argon2id. Unknown emails still perform a dummy
+  verification to reduce user-enumeration timing signals.
+- Access tokens are HS256 JWTs containing `sub`, `role`, `token_version`, `jti`,
+  `iss`, `aud`, and `exp`. Set `JWT_SECRET` outside local development.
+- Refresh tokens are stored as SHA-256 hashes. Rotation is atomic under a row
+  lock. Reusing a rotated token revokes the whole token family.
+- `/auth/logout-all` bumps `users.token_version`, invalidating every access
+  token immediately.
+- `X-User-ID` is accepted only when `ALLOW_DEMO_IDENTITY=true` (the test suite
+  uses this for legacy cases). It is disabled by default.
+
+Rate limiting uses token buckets:
+
+- Order writes: per-user, default 10/s with burst 20.
+- Authenticated reads: per-user, default 100/s with burst 200.
+- Public reads and auth endpoints: per-IP; auth also keys by email.
+- `RATE_LIMIT_BACKEND=auto` uses a Redis Lua script for atomic refill/consume
+  with Redis server time, then falls back to a per-process limiter if Redis is
+  unavailable. Set `memory` to force the fallback.
+- Limiter keys are separate from cache keys; a dedicated Redis instance or
+  non-evicting policy is recommended in production.
+
+## Logging and metrics
+
+- Every HTTP response includes `X-Request-ID`. An inbound `X-Request-ID` is
+  echoed; otherwise one is generated. The same id is attached to every log
+  record produced while handling the request.
+- Logs are JSON by default (`LOG_JSON=true`). Set `LOG_LEVEL` to control
+  verbosity. Health and metrics endpoints are excluded from request logs to
+  avoid scrape noise.
+- `GET /metrics` exposes:
+  - `exchange_http_requests_total` and
+    `exchange_http_request_duration_seconds` by method and route template
+  - `exchange_http_in_flight_requests`
+  - `exchange_auth_attempts_total` by action and result
+  - `exchange_rate_limit_decisions_total` by scope, decision, and backend
+  - `exchange_orders_total`, `exchange_trades_total`
+  - `exchange_outbox_events_total`, `exchange_outbox_pending_events`
+- The API computes outbox pending depth from PostgreSQL at scrape time, so it is
+  accurate even though the publisher runs in a separate process.
+- The outbox worker exposes its own metrics on `WORKER_METRICS_PORT` (default
+  `9101`) for publish/retry/failure counters.
+- HTTP and business metrics are process-local. The API runs one worker, so this
+  is exact for the current deployment. Scale-out requires Prometheus
+  multiprocess mode or scraping each instance separately.
+- The metrics endpoint is unauthenticated for local use; keep it on an internal
+  listener or protect it at the gateway in production.
 
 ## Run tests
 
@@ -223,8 +305,14 @@ tests/          unit, API, concurrency, outbox, geometry, reconciliation
    Redis caching for default reads.
 9. **Messaging.** RabbitMQ is used through the outbox worker. Redis and broker
    outages degrade gracefully; the database stays authoritative.
-10. **Auth.** `X-User-ID` is a demo identity header only. Never expose this as a
-    real exchange API.
+10. **Auth.** Access tokens are stateless; revocation relies on `token_version`.
+    Refresh rotation uses row locks, but a crashed request between revoke and
+    insert could force a re-login. Add asymmetric signing and JWKS if other
+    services need to verify tokens without sharing `JWT_SECRET`.
+11. **Rate limiting.** Token buckets are approximate admission control, not a
+    fairness guarantee. The single matching writer still needs bounded queues
+    and backpressure. If Redis evicts limiter keys, limits under-count, so keep
+    them on a non-evicting instance in production.
 
 ## Suggested scale-out path
 
@@ -248,3 +336,5 @@ tests/          unit, API, concurrency, outbox, geometry, reconciliation
 - How would you scale the matcher across markets or instances?
 - Why is a process-wide `RLock` not enough, and what replaces it?
 - How do you prove balances and the book are correct after failures?
+- How do you revoke a JWT before it expires?
+- How do you make a rate limiter correct across multiple API instances?

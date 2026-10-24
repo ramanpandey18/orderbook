@@ -1,8 +1,15 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
+from app.api.deps import (
+    current_user,
+    get_db,
+    ip_rate_limit,
+    user_rate_limit,
+)
+from app.core.config import settings
 from app.domain.models import LedgerEntry, Market, Order, Trade, UserAccount
 from app.domain.schemas import (
     AccountResponse,
@@ -17,12 +24,33 @@ from app.services.runtime import matching_engine, order_service
 
 router = APIRouter()
 
-
-def current_user(x_user_id: int = Header(default=1, alias="X-User-ID")) -> int:
-    # Deliberately simulated identity for this educational MVP, not real authentication.
-    if x_user_id <= 0:
-        raise HTTPException(401, "X-User-ID must be a positive integer")
-    return x_user_id
+READ_USER_LIMIT = [
+    Depends(
+        user_rate_limit(
+            "read",
+            settings.read_rate_per_second,
+            settings.read_rate_burst,
+        )
+    )
+]
+READ_IP_LIMIT = [
+    Depends(
+        ip_rate_limit(
+            "read:public",
+            settings.read_rate_per_second,
+            settings.read_rate_burst,
+        )
+    )
+]
+WRITE_USER_LIMIT = [
+    Depends(
+        user_rate_limit(
+            "orders:write",
+            settings.order_rate_per_second,
+            settings.order_rate_burst,
+        )
+    )
+]
 
 
 def handle_exchange_error(fn):
@@ -30,6 +58,13 @@ def handle_exchange_error(fn):
         return fn()
     except ExchangeError as exc:
         raise HTTPException(exc.status_code, exc.message) from exc
+
+
+@router.get("/metrics", response_class=Response)
+def metrics():
+    if not settings.metrics_enabled:
+        raise HTTPException(404, "Metrics are disabled")
+    return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
 @router.get("/health/live")
@@ -70,16 +105,16 @@ def health(db: Session = Depends(get_db)):
     }
 
 
-@router.get("/markets")
+@router.get("/markets", dependencies=READ_IP_LIMIT)
 def list_markets(db: Session = Depends(get_db)):
     return db.scalars(select(Market).order_by(Market.id)).all()
-
 
 
 @router.post(
     "/markets/{market_id}/orders",
     response_model=OrderResponse,
     status_code=201,
+    dependencies=WRITE_USER_LIMIT,
 )
 def place_order(
     market_id: int,
@@ -104,19 +139,34 @@ def place_order(
         )
     )
 
-@router.delete("/orders/{order_id}", response_model=OrderResponse)
-def cancel_order(order_id: int, user_id: int = Depends(current_user),
-                 db: Session = Depends(get_db)):
+@router.delete(
+    "/orders/{order_id}",
+    response_model=OrderResponse,
+    dependencies=WRITE_USER_LIMIT,
+)
+def cancel_order(
+    order_id: int,
+    user_id: int = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     return handle_exchange_error(lambda: order_service.cancel(db, user_id, order_id))
 
 
-@router.get("/orders", response_model=list[OrderResponse])
+@router.get(
+    "/orders",
+    response_model=list[OrderResponse],
+    dependencies=READ_USER_LIMIT,
+)
 def list_orders(user_id: int = Depends(current_user), db: Session = Depends(get_db)):
     return db.scalars(select(Order).where(Order.user_id == user_id)
                       .order_by(Order.id.desc()).limit(100)).all()
 
 
-@router.get("/markets/{market_id}/trades", response_model=list[TradeResponse])
+@router.get(
+    "/markets/{market_id}/trades",
+    response_model=list[TradeResponse],
+    dependencies=READ_IP_LIMIT,
+)
 def market_trades(market_id: int, limit: int = Query(default=50, ge=1, le=500),
                   db: Session = Depends(get_db)):
     key = f"market:{market_id}:trades"
@@ -134,7 +184,11 @@ def market_trades(market_id: int, limit: int = Query(default=50, ge=1, le=500),
     return result
 
 
-@router.get("/markets/{market_id}/depth", response_model=MarketDepthResponse)
+@router.get(
+    "/markets/{market_id}/depth",
+    response_model=MarketDepthResponse,
+    dependencies=READ_IP_LIMIT,
+)
 def market_depth(market_id: int, limit: int = Query(default=20, ge=1, le=100),
                  db: Session = Depends(get_db)):
     market = db.get(Market, market_id)
@@ -151,7 +205,11 @@ def market_depth(market_id: int, limit: int = Query(default=20, ge=1, le=100),
     return result
 
 
-@router.get("/accounts", response_model=list[AccountResponse])
+@router.get(
+    "/accounts",
+    response_model=list[AccountResponse],
+    dependencies=READ_USER_LIMIT,
+)
 def accounts(user_id: int = Depends(current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(UserAccount).where(UserAccount.user_id == user_id)
                       .order_by(UserAccount.asset)).all()
@@ -159,7 +217,7 @@ def accounts(user_id: int = Depends(current_user), db: Session = Depends(get_db)
              "locked": a.locked, "available": a.available} for a in rows]
 
 
-@router.get("/ledger")
+@router.get("/ledger", dependencies=READ_USER_LIMIT)
 def ledger(user_id: int = Depends(current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(LedgerEntry).where(LedgerEntry.user_id == user_id)
                       .order_by(LedgerEntry.id.desc()).limit(100)).all()

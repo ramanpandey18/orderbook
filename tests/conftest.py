@@ -32,11 +32,25 @@ if test_database_url.rstrip("/").endswith("/exchange"):
 os.environ["DATABASE_URL"] = test_database_url
 # Tests drive order placement directly and do not need the cross-process lease.
 os.environ["ENFORCE_SINGLE_WRITER"] = "false"
+# Keep legacy header-based tests working while JWT flows are covered separately.
+os.environ["ALLOW_DEMO_IDENTITY"] = "true"
+os.environ["RATE_LIMIT_BACKEND"] = "memory"
+os.environ["ORDER_RATE_PER_SECOND"] = "1"
+os.environ["ORDER_RATE_BURST"] = "5"
+os.environ["READ_RATE_PER_SECOND"] = "1000"
+os.environ["READ_RATE_BURST"] = "1000"
+os.environ["AUTH_RATE_PER_MINUTE"] = "600"
+os.environ["AUTH_RATE_BURST"] = "100"
 
 from app.api.deps import get_db
 from app.db.session import Base, engine
 from app.main import app
+from app.services.auth_service import demo_password_hash, sync_user_id_sequence
+from app.services.rate_limit import reset_rate_limits
 from app.services.runtime import matching_engine
+
+DEMO_EMAILS = {1: "harrie@example.com", 2: "bonnie@example.com"}
+DEMO_PASSWORD = "demo-password"
 
 TestSession = sessionmaker(
     bind=engine,
@@ -55,9 +69,26 @@ def client():
         with TestSession() as db:
             from app.domain.models import LedgerEntry, Market, User, UserAccount
 
+            password_hash = demo_password_hash()
             db.add_all([
-                User(id=1, name="Harrie"),
-                User(id=2, name="Bonnie"),
+                User(
+                    id=1,
+                    name="Harrie",
+                    email=DEMO_EMAILS[1],
+                    password_hash=password_hash,
+                    is_active=True,
+                    role="USER",
+                    token_version=1,
+                ),
+                User(
+                    id=2,
+                    name="Bonnie",
+                    email=DEMO_EMAILS[2],
+                    password_hash=password_hash,
+                    is_active=True,
+                    role="USER",
+                    token_version=1,
+                ),
             ])
             db.add(
                 Market(
@@ -102,6 +133,7 @@ def client():
                 )
             ])
             db.commit()
+            sync_user_id_sequence(db)
 
         def override_get_db():
             db = TestSession()
@@ -112,6 +144,7 @@ def client():
 
         app.dependency_overrides[get_db] = override_get_db
         matching_engine.reset()
+        reset_rate_limits()
 
         with TestClient(app) as test_client:
             yield test_client
@@ -119,6 +152,20 @@ def client():
     finally:
         app.dependency_overrides.clear()
         matching_engine.reset()
+        reset_rate_limits()
+
+
+@pytest.fixture()
+def auth_headers(client):
+    def _headers(user_id: int = 1) -> dict[str, str]:
+        response = client.post(
+            "/auth/token",
+            json={"email": DEMO_EMAILS[user_id], "password": DEMO_PASSWORD},
+        )
+        assert response.status_code == 200, response.text
+        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+    return _headers
 
 
 @pytest.fixture()

@@ -12,6 +12,7 @@ from uuid import uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.domain.models import OutboxEvent
 from app.services.integrations import publish_event
 
@@ -85,6 +86,9 @@ def drain_once(
                     row.event_type,
                     row.attempts,
                 )
+                metrics.OUTBOX_EVENTS.labels(
+                    event_type=row.event_type, result="failed"
+                ).inc()
             else:
                 delay = min(300, 2 ** min(row.attempts, 8)) + random.uniform(0, 1)
                 row.next_attempt_at = now + timedelta(seconds=delay)
@@ -95,10 +99,16 @@ def drain_once(
                     delay,
                     exc,
                 )
+                metrics.OUTBOX_EVENTS.labels(
+                    event_type=row.event_type, result="retry"
+                ).inc()
         else:
             row.published_at = now
             row.last_error = None
             published += 1
+            metrics.OUTBOX_EVENTS.labels(
+                event_type=row.event_type, result="published"
+            ).inc()
 
     db.commit()
     return published

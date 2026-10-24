@@ -8,7 +8,10 @@ import logging
 import signal
 import time
 
+from prometheus_client import start_http_server
+
 from app.core.config import settings
+from app.core.logging import configure_logging
 from app.db.session import SessionLocal
 from app.services.outbox import drain_once
 
@@ -24,12 +27,16 @@ def _handle_signal(signum, frame) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    configure_logging()
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
+
+    if settings.worker_metrics_port > 0:
+        start_http_server(settings.worker_metrics_port)
+        logger.info(
+            "Worker metrics listening",
+            extra={"metrics_port": settings.worker_metrics_port},
+        )
 
     logger.info("Outbox publisher started")
     while not _stopping:
@@ -43,7 +50,9 @@ def main() -> None:
                 )
         except Exception:
             logger.exception("Outbox drain failed")
-        if published == 0:
+        if published:
+            logger.info("Outbox batch published", extra={"published": published})
+        else:
             time.sleep(settings.outbox_poll_seconds)
     logger.info("Outbox publisher stopped")
 

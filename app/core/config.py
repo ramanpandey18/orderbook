@@ -20,6 +20,33 @@ class Settings(BaseSettings):
     outbox_max_attempts: int = 10
     outbox_poll_seconds: float = 1.0
 
+    # Authentication. Replace the secret outside local development.
+    jwt_secret: str = "change-me-in-production-use-32-bytes"
+    jwt_algorithm: str = "HS256"
+    jwt_issuer: str = "mini-exchange"
+    jwt_audience: str = "mini-exchange-api"
+    access_token_minutes: int = 15
+    refresh_token_days: int = 7
+    allow_demo_identity: bool = False
+
+    # Admission control. The Redis backend is shared by all API instances; the
+    # memory backend is a per-process fallback when Redis is unavailable.
+    rate_limit_enabled: bool = True
+    rate_limit_backend: str = "auto"
+    rate_limit_prefix: str = "ratelimit"
+    order_rate_per_second: float = 10.0
+    order_rate_burst: int = 20
+    read_rate_per_second: float = 100.0
+    read_rate_burst: int = 200
+    auth_rate_per_minute: float = 10.0
+    auth_rate_burst: int = 10
+
+    # Observability.
+    log_level: str = "INFO"
+    log_json: bool = True
+    metrics_enabled: bool = True
+    worker_metrics_port: int = 9101
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 

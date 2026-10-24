@@ -48,6 +48,12 @@ services:
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: exchange
       RABBITMQ_PASSWORD: exchange
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-use-32-bytes}
+      ALLOW_DEMO_IDENTITY: ${ALLOW_DEMO_IDENTITY:-false}
+      RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-auto}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: ${LOG_JSON:-true}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
     ports:
       - "8000:8000"
     depends_on:
@@ -79,6 +85,11 @@ services:
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: exchange
       RABBITMQ_PASSWORD: exchange
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_JSON: ${LOG_JSON:-true}
+      WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9101}
+    ports:
+      - "9101:9101"
     command: ["python", "-m", "app.workers.outbox_publisher"]
     depends_on:
       api:

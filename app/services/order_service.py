@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core import metrics
 from app.domain.models import LedgerEntry, Market, Order, Trade, UserAccount
 from app.services import outbox
 from app.services.integrations import invalidate_market_cache
@@ -313,6 +314,9 @@ class OrderService:
                 )
 
                 db.commit()
+                metrics.ORDERS.labels(side=side, status=order.status).inc()
+                if event_trades:
+                    metrics.TRADES.labels(market=market.symbol).inc(len(event_trades))
             except IntegrityError as exc:
                 db.rollback()
                 if book_touched:
@@ -401,6 +405,7 @@ class OrderService:
                     {"market_id": order.market_id, "symbol": market.symbol},
                 )
                 db.commit()
+                metrics.ORDERS.labels(side=order.side, status="CANCELLED").inc()
             except ExchangeError:
                 db.rollback()
                 self.rebuild(db)
