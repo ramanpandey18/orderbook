@@ -30,7 +30,9 @@ def test_metrics_endpoint_exposes_http_auth_rate_limit_and_order_metrics(
     assert "exchange_http_request_duration_seconds" in body
     assert "exchange_auth_attempts_total" in body
     assert "exchange_rate_limit_decisions_total" in body
-    assert "exchange_orders_total" in body
+    assert "exchange_order_placements_total" in body
+    assert "exchange_order_fills_total" in body
+    assert "exchange_order_cancellations_total" in body
     assert "exchange_outbox_pending_events" in body
 
 

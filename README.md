@@ -37,8 +37,10 @@ and an append-only ledger.
   valid order/trade sides and statuses, `0 <= remaining_qty <= quantity`, and
   ledger dimensions.
 - **Transactional outbox:** events are written in the business transaction and
-  published by a separate worker with retries and backoff. Delivery is
-  at-least-once; consumers deduplicate on `event_id`.
+  published by a separate worker with retries and backoff. Event types are
+  `OrderPlaced`, `OrderUpdated` (a resting order changed after a trade),
+  `TradeExecuted`, `MarketUpdated`, `OrderCancelled`, and `DepositCompleted`.
+  Delivery is at-least-once; consumers deduplicate on `event_id`.
 - **Single-writer lease:** a PostgreSQL advisory lock prevents a second API
   instance from owning a different in-memory book.
 - **Reconciliation:** the book, open orders, account balances, and ledger can be
@@ -274,7 +276,9 @@ Rate limiting uses token buckets:
   - `exchange_http_in_flight_requests`
   - `exchange_auth_attempts_total` by action and result
   - `exchange_rate_limit_decisions_total` by scope, decision, and backend
-  - `exchange_orders_total`, `exchange_trades_total`, `exchange_deposits_total`
+  - `exchange_order_placements_total` (status at placement time),
+    `exchange_order_fills_total`, `exchange_order_cancellations_total`
+  - `exchange_trades_total`, `exchange_deposits_total`
   - `exchange_outbox_events_total`, `exchange_outbox_pending_events`
 - The API computes outbox pending depth from PostgreSQL at scrape time, so it is
   accurate even though the publisher runs in a separate process.

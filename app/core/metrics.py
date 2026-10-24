@@ -28,10 +28,20 @@ RATE_LIMIT_DECISIONS = Counter(
     ["scope", "decision", "backend"],
 )
 
-ORDERS = Counter(
-    "exchange_orders_total",
-    "Orders by side and terminal state.",
+ORDER_PLACEMENTS = Counter(
+    "exchange_order_placements_total",
+    "Orders placed by side and status at placement time.",
     ["side", "status"],
+)
+ORDER_FILLS = Counter(
+    "exchange_order_fills_total",
+    "Orders that reached FILLED, by side.",
+    ["side"],
+)
+ORDER_CANCELLATIONS = Counter(
+    "exchange_order_cancellations_total",
+    "Orders cancelled by side.",
+    ["side"],
 )
 TRADES = Counter(
     "exchange_trades_total",

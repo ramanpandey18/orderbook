@@ -178,6 +178,7 @@ class OrderService:
 
                 # All settlement is applied in the same transaction as the reservation.
                 event_trades = []
+                resting_updates: dict[int, dict] = {}
                 for match in matches:
                     buy_order = db.get(Order, match.buy.order_id)
                     sell_order = db.get(Order, match.sell.order_id)
@@ -202,6 +203,12 @@ class OrderService:
                     )
                     db.add(trade)
                     db.flush()
+                    for resting in (buy_order, sell_order):
+                        if resting.id != order.id:
+                            resting_updates[resting.id] = {
+                                "order": resting,
+                                "trade_id": trade.id,
+                            }
 
                     # Lock the four affected rows in a deterministic order so that
                     # concurrent settlements cannot deadlock each other.
@@ -305,6 +312,24 @@ class OrderService:
                         str(trade_event["trade_id"]),
                         trade_event,
                     )
+                for update in resting_updates.values():
+                    resting_order = update["order"]
+                    outbox.enqueue(
+                        db,
+                        "OrderUpdated",
+                        "order",
+                        str(resting_order.id),
+                        {
+                            "order_id": resting_order.id,
+                            "user_id": resting_order.user_id,
+                            "market_id": market_id,
+                            "side": resting_order.side,
+                            "status": resting_order.status,
+                            "remaining_qty": str(resting_order.remaining_qty),
+                            "trade_id": update["trade_id"],
+                            "reason": "TRADE",
+                        },
+                    )
                 outbox.enqueue(
                     db,
                     "MarketUpdated",
@@ -314,7 +339,15 @@ class OrderService:
                 )
 
                 db.commit()
-                metrics.ORDERS.labels(side=side, status=order.status).inc()
+                metrics.ORDER_PLACEMENTS.labels(
+                    side=side, status=order.status
+                ).inc()
+                if order.status == "FILLED":
+                    metrics.ORDER_FILLS.labels(side=side).inc()
+                for update in resting_updates.values():
+                    resting_order = update["order"]
+                    if resting_order.status == "FILLED":
+                        metrics.ORDER_FILLS.labels(side=resting_order.side).inc()
                 if event_trades:
                     metrics.TRADES.labels(market=market.symbol).inc(len(event_trades))
             except IntegrityError as exc:
@@ -405,7 +438,7 @@ class OrderService:
                     {"market_id": order.market_id, "symbol": market.symbol},
                 )
                 db.commit()
-                metrics.ORDERS.labels(side=order.side, status="CANCELLED").inc()
+                metrics.ORDER_CANCELLATIONS.labels(side=order.side).inc()
             except ExchangeError:
                 db.rollback()
                 self.rebuild(db)
