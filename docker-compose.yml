@@ -51,6 +51,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me-in-production-use-32-bytes}
       ALLOW_DEMO_IDENTITY: ${ALLOW_DEMO_IDENTITY:-false}
       RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-auto}
+      MAX_DEPOSIT_AMOUNT: ${MAX_DEPOSIT_AMOUNT:-1000000000}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       LOG_JSON: ${LOG_JSON:-true}
       METRICS_ENABLED: ${METRICS_ENABLED:-true}

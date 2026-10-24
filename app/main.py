@@ -1,104 +1,43 @@
 import logging
 from contextlib import asynccontextmanager
-from decimal import Decimal
 
 from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.auth_routes import router as auth_router
+from app.api.deposit_routes import router as deposit_router
 from app.api.middleware import ObservabilityMiddleware
 from app.api.routes import router
 from app.core.config import settings
 from app.core.logging import configure_logging
 from app.db.session import SessionLocal
-from app.domain.models import LedgerEntry, Market, User, UserAccount
-from app.services.auth_service import (
-    demo_password_hash,
-    ensure_demo_credentials,
-    sync_user_id_sequence,
-)
+from app.domain.models import Market
 from app.services.leader import SingleWriterLease
 from app.services.runtime import order_service
 
 logger = logging.getLogger(__name__)
 
 
-def _seed(db: Session) -> None:
-    """Seed demo users, one market, and opening balances (idempotent)."""
-    if db.scalar(select(User.id).limit(1)) is not None:
-        ensure_demo_credentials(db)
-        sync_user_id_sequence(db)
+def _seed_market(db: Session) -> None:
+    """Ensure the demo market exists. Users and balances are not seeded."""
+    if db.scalar(select(Market.id).where(Market.symbol == "BTC-INR")) is not None:
         return
-
-    password_hash = demo_password_hash()
-    db.add_all(
-        [
-            User(
-                id=1,
-                name="Harrie",
-                email="harrie@example.com",
-                password_hash=password_hash,
-                is_active=True,
-                role="USER",
-                token_version=1,
-            ),
-            User(
-                id=2,
-                name="Bonnie",
-                email="bonnie@example.com",
-                password_hash=password_hash,
-                is_active=True,
-                role="USER",
-                token_version=1,
-            ),
-        ]
-    )
-    db.flush()
-    db.add_all(
-        [
-            Market(
-                id=1,
-                symbol="BTC-INR",
-                base_asset="BTC",
-                quote_asset="INR",
-                active=True,
-            ),
-            UserAccount(user_id=1, asset="INR", balance=Decimal(10000000), locked=Decimal(0)),
-            UserAccount(user_id=1, asset="BTC", balance=Decimal(10), locked=Decimal(0)),
-            UserAccount(user_id=2, asset="INR", balance=Decimal(10000000), locked=Decimal(0)),
-            UserAccount(user_id=2, asset="BTC", balance=Decimal(10), locked=Decimal(0)),
-        ]
-    )
-    db.flush()
-    # Opening balances are ledger entries so balances can be reconciled.
-    db.add_all(
-        [
-            LedgerEntry(
-                user_id=user_id,
-                asset=asset,
-                dimension="BALANCE",
-                entry_type="DEPOSIT",
-                amount=amount,
-                reference="seed",
-                note="Opening balance",
-            )
-            for user_id, asset, amount in (
-                (1, "INR", Decimal(10000000)),
-                (1, "BTC", Decimal(10)),
-                (2, "INR", Decimal(10000000)),
-                (2, "BTC", Decimal(10)),
-            )
-        ]
+    db.add(
+        Market(
+            symbol="BTC-INR",
+            base_asset="BTC",
+            quote_asset="INR",
+            active=True,
+        )
     )
     db.commit()
-    sync_user_id_sequence(db)
 
 
 def initialize_database() -> None:
     # PostgreSQL schema is owned by Alembic; run `alembic upgrade head` first.
     with SessionLocal() as db:
-        _seed(db)
+        _seed_market(db)
         order_service.rebuild(db)
 
 
@@ -130,6 +69,7 @@ app = FastAPI(
 )
 app.add_middleware(ObservabilityMiddleware)
 app.include_router(auth_router)
+app.include_router(deposit_router)
 app.include_router(router)
 
 

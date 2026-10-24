@@ -201,6 +201,31 @@ class LedgerEntry(Base):
     )
 
 
+class Deposit(Base):
+    """Completed self-service demo deposit with idempotency."""
+
+    __tablename__ = "deposits"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "idempotency_key",
+            name="uq_deposits_user_idempotency_key",
+        ),
+        CheckConstraint("amount > 0", name="ck_deposits_amount_positive"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), nullable=False, index=True
+    )
+    asset: Mapped[str] = mapped_column(String(12), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+
+
 class OutboxEvent(Base):
     """Transactional outbox: events are committed with the business transaction."""
 

@@ -38,6 +38,11 @@ TRADES = Counter(
     "Executed trades by market.",
     ["market"],
 )
+DEPOSITS = Counter(
+    "exchange_deposits_total",
+    "Completed deposits by asset.",
+    ["asset"],
+)
 
 OUTBOX_EVENTS = Counter(
     "exchange_outbox_events_total",

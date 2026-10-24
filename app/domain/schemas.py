@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -47,6 +48,23 @@ class AccountResponse(BaseModel):
     @field_serializer("balance", "locked", "available")
     def serialize_amount(self, value: Decimal) -> str:
         return format(value, ".8f")
+
+class DepositRequest(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=24, decimal_places=8)
+
+
+class DepositResponse(BaseModel):
+    id: int
+    user_id: int
+    asset: str
+    amount: Decimal
+    balance: Decimal
+    created_at: datetime
+
+    @field_serializer("amount", "balance")
+    def serialize_amount(self, value: Decimal) -> str:
+        return format(value, ".8f")
+
 
 class DepthLevel(BaseModel):
     price: Decimal

@@ -15,9 +15,6 @@ from app.core.config import settings
 from app.domain.models import Market, RefreshToken, User, UserAccount
 from app.domain.schemas import EMAIL_PATTERN
 
-DEMO_PASSWORD = "demo-password"
-DEMO_USERS = {1: "harrie@example.com", 2: "bonnie@example.com"}
-
 _hasher = PasswordHasher(
     time_cost=3,
     memory_cost=65536,
@@ -49,11 +46,6 @@ def verify_password(password: str, password_hash: str | None) -> bool:
         return bool(_hasher.verify(password_hash, password))
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
-
-
-@lru_cache(maxsize=1)
-def demo_password_hash() -> str:
-    return hash_password(DEMO_PASSWORD)
 
 
 @lru_cache(maxsize=1)
@@ -308,28 +300,3 @@ def sync_user_id_sequence(db: Session) -> None:
         )
     )
     db.commit()
-
-
-def ensure_demo_credentials(db: Session) -> None:
-    changed = False
-    for user_id, email in DEMO_USERS.items():
-        user = db.get(User, user_id)
-        if user is None:
-            continue
-        if user.email is None:
-            user.email = email
-            changed = True
-        if user.password_hash is None:
-            user.password_hash = demo_password_hash()
-            changed = True
-        if not user.is_active:
-            user.is_active = True
-            changed = True
-        if user.role is None:
-            user.role = "USER"
-            changed = True
-        if user.token_version is None:
-            user.token_version = 1
-            changed = True
-    if changed:
-        db.commit()

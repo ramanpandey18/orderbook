@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -40,6 +42,7 @@ class Settings(BaseSettings):
     read_rate_burst: int = 200
     auth_rate_per_minute: float = 10.0
     auth_rate_burst: int = 10
+    max_deposit_amount: Decimal = Decimal(1000000000)
 
     # Observability.
     log_level: str = "INFO"

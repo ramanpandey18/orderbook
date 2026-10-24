@@ -45,7 +45,7 @@ os.environ["AUTH_RATE_BURST"] = "100"
 from app.api.deps import get_db
 from app.db.session import Base, engine
 from app.main import app
-from app.services.auth_service import demo_password_hash, sync_user_id_sequence
+from app.services.auth_service import hash_password, sync_user_id_sequence
 from app.services.rate_limit import reset_rate_limits
 from app.services.runtime import matching_engine
 
@@ -69,7 +69,7 @@ def client():
         with TestSession() as db:
             from app.domain.models import LedgerEntry, Market, User, UserAccount
 
-            password_hash = demo_password_hash()
+            password_hash = hash_password(DEMO_PASSWORD)
             db.add_all([
                 User(
                     id=1,

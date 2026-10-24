@@ -7,9 +7,10 @@ and an append-only ledger.
 
 > **Safety and scope:** this is a learning/interview project. Do not use it for
 > real money or production trading. Authentication uses JWT access tokens and
-> rotating refresh tokens; balances are seeded demo funds. The matching book is
-> in memory and runs with exactly one API worker. The old `X-User-ID` identity
-> header is available only when `ALLOW_DEMO_IDENTITY=true`.
+> rotating refresh tokens; balances come from self-service demo deposits. The
+> matching book is in memory and runs with exactly one API worker. The old
+> `X-User-ID` identity header is available only when
+> `ALLOW_DEMO_IDENTITY=true`.
 
 ## What this version guarantees
 
@@ -19,6 +20,10 @@ and an append-only ledger.
 - **Atomic idempotency:** `Idempotency-Key` plus a request hash and a unique
   constraint. Retries with the same payload return the original order; the
   same key with a different payload returns `409`.
+- **Idempotent deposits:** `POST /accounts/{asset}/deposits` requires an
+  `Idempotency-Key`, validates the amount and supported asset, locks the
+  account row, updates the balance and ledger in one transaction, and emits a
+  `DepositCompleted` outbox event.
 - **Authentication:** Argon2id password hashes, short-lived JWT access tokens,
   rotating refresh tokens with reuse detection, and `token_version`-based
   revocation (`/auth/logout-all`).
@@ -130,29 +135,52 @@ python -m app.workers.outbox_publisher
 PostgreSQL is the only supported database. The schema is owned by Alembic, so
 run `alembic upgrade head` before starting the API.
 
-## Demo data
+## Bootstrap data and funding
 
-Two demo users are seeded:
+The API seeds only the `BTC-INR` market. It does not create users or balances.
 
-- User 1: Harrie, `harrie@example.com`, 10 BTC and 10,000,000 INR
-- User 2: Bonnie, `bonnie@example.com`, 10 BTC and 10,000,000 INR
+### Register
 
-Both use the password `demo-password`. Opening balances are written as
-`DEPOSIT` ledger entries. Register additional users with `/auth/register`.
-
-## API
+```bash
+curl -X POST http://localhost:8000/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Alice","email":"alice@example.com","password":"strong-pass-123"}'
+```
 
 ### Authenticate
 
 ```bash
 TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
   -H 'Content-Type: application/json' \
-  -d '{"email":"harrie@example.com","password":"demo-password"}' \
+  -d '{"email":"alice@example.com","password":"strong-pass-123"}' \
   | python -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
 ```
 
 Use `Authorization: Bearer $TOKEN` on protected endpoints. Access tokens expire
 after 15 minutes; rotate the refresh token at `/auth/refresh`.
+
+### Deposit demo funds
+
+Deposits are self-service and require an `Idempotency-Key`:
+
+```bash
+curl -X POST http://localhost:8000/accounts/INR/deposits \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Idempotency-Key: deposit-inr-001' \
+  -d '{"amount":"10000000"}'
+
+curl -X POST http://localhost:8000/accounts/BTC/deposits \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Idempotency-Key: deposit-btc-001' \
+  -d '{"amount":"10"}'
+```
+
+Deposits are demo-only and do not represent real funds. They are recorded as
+`DEPOSIT` ledger entries and published as `DepositCompleted` events.
+
+## API
 
 ### Place a limit order
 
@@ -164,16 +192,28 @@ curl -X POST http://localhost:8000/markets/1/orders \
   -d '{"side":"BUY","qty":"0.1","price":"100000"}'
 ```
 
-### Place an ask as user 2
+### Place an ask as a second user
+
+Register, fund, and log in a second user:
 
 ```bash
-BONNIE_TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
+curl -X POST http://localhost:8000/auth/register \
   -H 'Content-Type: application/json' \
-  -d '{"email":"bonnie@example.com","password":"demo-password"}' \
+  -d '{"name":"Bob","email":"bob@example.com","password":"strong-pass-123"}'
+
+BOB_TOKEN=$(curl -s -X POST http://localhost:8000/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"bob@example.com","password":"strong-pass-123"}' \
   | python -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
 
+curl -X POST http://localhost:8000/accounts/BTC/deposits \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $BOB_TOKEN" \
+  -H 'Idempotency-Key: bob-btc-001' \
+  -d '{"amount":"1"}'
+
 curl -X POST http://localhost:8000/markets/1/orders \
-  -H 'Content-Type: application/json' -H "Authorization: Bearer $BONNIE_TOKEN" \
+  -H 'Content-Type: application/json' -H "Authorization: Bearer $BOB_TOKEN" \
   -d '{"side":"SELL","qty":"0.05","price":"99000"}'
 ```
 
@@ -191,6 +231,7 @@ curl -X POST http://localhost:8000/markets/1/orders \
 - `GET /orders` (user-specific)
 - `DELETE /orders/{order_id}` (owner only)
 - `GET /accounts` (user-specific)
+- `POST /accounts/{asset}/deposits` (user-specific, requires `Idempotency-Key`)
 - `GET /ledger` (user-specific, includes `dimension`)
 
 ## Authentication and rate limiting
@@ -210,7 +251,7 @@ Authentication:
 
 Rate limiting uses token buckets:
 
-- Order writes: per-user, default 10/s with burst 20.
+- Order and deposit writes: per-user, default 10/s with burst 20.
 - Authenticated reads: per-user, default 100/s with burst 200.
 - Public reads and auth endpoints: per-IP; auth also keys by email.
 - `RATE_LIMIT_BACKEND=auto` uses a Redis Lua script for atomic refill/consume
@@ -233,7 +274,7 @@ Rate limiting uses token buckets:
   - `exchange_http_in_flight_requests`
   - `exchange_auth_attempts_total` by action and result
   - `exchange_rate_limit_decisions_total` by scope, decision, and backend
-  - `exchange_orders_total`, `exchange_trades_total`
+  - `exchange_orders_total`, `exchange_trades_total`, `exchange_deposits_total`
   - `exchange_outbox_events_total`, `exchange_outbox_pending_events`
 - The API computes outbox pending depth from PostgreSQL at scrape time, so it is
   accurate even though the publisher runs in a separate process.
@@ -293,14 +334,16 @@ tests/          unit, API, concurrency, outbox, geometry, reconciliation
 4. **Delivery semantics.** Outbox publishing is at-least-once. `event_id` is the
    deduplication key. A production system should add a consumer-side inbox table
    and dead-letter handling.
-5. **Idempotency.** Scoped to `(user_id, idempotency_key)` with a request hash.
-   A separate idempotency table would be needed to store full responses and
-   handle requests still in progress.
+5. **Idempotency.** Orders use `(user_id, idempotency_key)` with a request hash.
+   Deposits use a dedicated `deposits` table with a unique
+   `(user_id, idempotency_key)` constraint, so retries return the original
+   deposit and a different payload returns `409`.
 6. **Concurrency.** Account rows are locked with `SELECT ... FOR UPDATE` in a
    deterministic `(user_id, asset)` order. The process lock remains the primary
    serializer for the single-writer design.
 7. **Ledger.** Append-only audit trail with `BALANCE`/`LOCKED` dimensions.
-   Fees, deposits/withdrawals, and reversal workflows are out of scope.
+   Self-service demo deposits are included; real payment integration,
+   withdrawals, fees, and reversal workflows are out of scope.
 8. **Market depth.** Derived from the live in-memory book, with short-lived
    Redis caching for default reads.
 9. **Messaging.** RabbitMQ is used through the outbox worker. Redis and broker
