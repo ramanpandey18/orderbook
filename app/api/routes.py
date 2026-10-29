@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy import select, text
@@ -23,6 +25,7 @@ from app.services.order_service import ExchangeError
 from app.services.runtime import matching_engine, order_service
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 READ_USER_LIMIT = [
     Depends(
@@ -57,6 +60,10 @@ def handle_exchange_error(fn):
     try:
         return fn()
     except ExchangeError as exc:
+        logger.warning(
+            "exchange_error",
+            extra={"status_code": exc.status_code, "detail": exc.message},
+        )
         raise HTTPException(exc.status_code, exc.message) from exc
 
 
@@ -77,13 +84,15 @@ def health_live():
 def health_ready(db: Session = Depends(get_db)):
     # Readiness: the process can serve traffic (database reachable).
     db.execute(text("SELECT 1"))
+    services = {
+        "database": "ok",
+        "redis": "ok" if redis_ping() else "unavailable",
+        "rabbitmq": "ok" if rabbitmq_ping() else "unavailable",
+    }
+    logger.debug("health_ready_checked", extra={"services": services})
     return {
         "status": "ok",
-        "services": {
-            "database": "ok",
-            "redis": "ok" if redis_ping() else "unavailable",
-            "rabbitmq": "ok" if rabbitmq_ping() else "unavailable",
-        },
+        "services": services,
     }
 
 
@@ -94,19 +103,24 @@ def health(db: Session = Depends(get_db)):
         db.execute(text("SELECT 1"))
     except Exception:
         database = "unavailable"
+        logger.exception("health_database_check_failed")
+    services = {
+        "api": "ok",
+        "database": database,
+        "redis": "ok" if redis_ping() else "unavailable",
+        "rabbitmq": "ok" if rabbitmq_ping() else "unavailable",
+    }
+    if database != "ok":
+        logger.warning("health_degraded", extra={"services": services})
     return {
         "status": "ok" if database == "ok" else "degraded",
-        "services": {
-            "api": "ok",
-            "database": database,
-            "redis": "ok" if redis_ping() else "unavailable",
-            "rabbitmq": "ok" if rabbitmq_ping() else "unavailable",
-        },
+        "services": services,
     }
 
 
 @router.get("/markets", dependencies=READ_IP_LIMIT)
 def list_markets(db: Session = Depends(get_db)):
+    logger.debug("markets_list_requested")
     return db.scalars(select(Market).order_by(Market.id)).all()
 
 
@@ -127,6 +141,17 @@ def place_order(
         max_length=100,
     ),
 ):
+    logger.debug(
+        "order_place_requested",
+        extra={
+            "user_id": user_id,
+            "market_id": market_id,
+            "side": body.side,
+            "qty": str(body.qty),
+            "price": str(body.price),
+            "idempotency_key": idempotency_key,
+        },
+    )
     return handle_exchange_error(
         lambda: order_service.place(
             db,
@@ -149,6 +174,9 @@ def cancel_order(
     user_id: int = Depends(current_user),
     db: Session = Depends(get_db),
 ):
+    logger.debug(
+        "order_cancel_requested", extra={"user_id": user_id, "order_id": order_id}
+    )
     return handle_exchange_error(lambda: order_service.cancel(db, user_id, order_id))
 
 
@@ -172,6 +200,7 @@ def market_trades(market_id: int, limit: int = Query(default=50, ge=1, le=500),
     key = f"market:{market_id}:trades"
     cached = cache_get(key) if limit == 50 else None
     if cached is not None:
+        logger.debug("market_trades_cache_hit", extra={"market_id": market_id})
         return cached
     rows = db.scalars(select(Trade).where(Trade.market_id == market_id)
                       .order_by(Trade.id.desc()).limit(limit)).all()
@@ -197,6 +226,7 @@ def market_depth(market_id: int, limit: int = Query(default=20, ge=1, le=100),
     key = f"market:{market_id}:depth"
     cached = cache_get(key) if limit == 20 else None
     if cached is not None:
+        logger.debug("market_depth_cache_hit", extra={"market_id": market_id})
         return cached
     snapshot = matching_engine.depth(market.symbol, limit)
     result = {"market": market.symbol, **snapshot}

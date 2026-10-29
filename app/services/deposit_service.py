@@ -3,6 +3,7 @@
 Deposits are idempotent, update the account and ledger in one transaction, and
 emit an outbox event for downstream consumers.
 """
+import logging
 from decimal import Decimal
 
 from sqlalchemy import or_, select
@@ -13,6 +14,8 @@ from app.core import metrics
 from app.core.config import settings
 from app.domain.models import Deposit, LedgerEntry, Market, UserAccount
 from app.services import outbox
+
+logger = logging.getLogger(__name__)
 
 
 class DepositError(Exception):
@@ -87,6 +90,10 @@ def deposit(
         )
     )
     if existing is not None:
+        logger.info(
+            "deposit_idempotent_replay",
+            extra={"user_id": user_id, "deposit_id": existing.id},
+        )
         return _response(db, _replay(existing, asset, amount))
 
     if not _asset_is_supported(db, asset):
@@ -147,10 +154,24 @@ def deposit(
         )
         db.commit()
         db.refresh(deposit_row)
+        logger.info(
+            "deposit_completed",
+            extra={
+                "deposit_id": deposit_row.id,
+                "user_id": user_id,
+                "asset": asset,
+                "amount": str(amount),
+            },
+        )
         metrics.DEPOSITS.labels(asset=asset).inc()
         return _response(db, deposit_row)
     except IntegrityError as exc:
         db.rollback()
+        logger.warning(
+            "deposit_integrity_error",
+            extra={"user_id": user_id, "asset": asset},
+            exc_info=True,
+        )
         existing = db.scalar(
             select(Deposit).where(
                 Deposit.user_id == user_id,
@@ -158,10 +179,17 @@ def deposit(
             )
         )
         if existing is not None:
+            logger.info(
+                "deposit_idempotent_replay_after_conflict",
+                extra={"user_id": user_id, "deposit_id": existing.id},
+            )
             return _response(db, _replay(existing, asset, amount))
         raise DepositError(
             "Deposit could not be persisted due to a concurrent change", 409
         ) from exc
     except Exception:
         db.rollback()
+        logger.exception(
+            "deposit_failed", extra={"user_id": user_id, "asset": asset}
+        )
         raise

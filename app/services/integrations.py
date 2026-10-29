@@ -43,8 +43,13 @@ def cache_get(key: str) -> Any | None:
         return None
     try:
         value = _redis.get(key)
-        return json.loads(value) if value else None
+        if value:
+            logger.debug("cache_hit", extra={"cache_key": key})
+            return json.loads(value)
+        logger.debug("cache_miss", extra={"cache_key": key})
+        return None
     except (RedisError, ValueError):
+        logger.warning("Redis cache read failed", extra={"cache_key": key}, exc_info=True)
         return None
 
 
@@ -53,6 +58,7 @@ def cache_set(key: str, value: Any, ttl: int = 3) -> None:
         return
     try:
         _redis.setex(key, ttl, json.dumps(value, default=str))
+        logger.debug("cache_write", extra={"cache_key": key, "ttl": ttl})
     except RedisError:
         logger.warning("Redis cache write failed", exc_info=True)
 
@@ -62,6 +68,7 @@ def invalidate_market_cache(market_id: int) -> None:
         return
     try:
         _redis.delete(f"market:{market_id}:depth", f"market:{market_id}:trades")
+        logger.debug("cache_invalidated", extra={"market_id": market_id})
     except RedisError:
         logger.warning("Redis cache invalidation failed", exc_info=True)
 
@@ -114,6 +121,7 @@ def publish_event(event_type: str, payload: dict) -> bool:
             properties=pika.BasicProperties(delivery_mode=2, content_type="application/json"),
             mandatory=True,
         )
+        logger.debug("rabbitmq_event_published", extra={"event_type": event_type})
         return True
     except Exception:
         logger.warning("RabbitMQ publish failed for %s", event_type, exc_info=True)

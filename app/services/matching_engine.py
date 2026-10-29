@@ -3,10 +3,13 @@
 The engine owns only in-memory book state. Database writes are orchestrated by OrderService.
 Run one API worker only. On startup the book is rebuilt from persisted OPEN/PARTIAL orders.
 """
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
 from threading import RLock
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -41,6 +44,7 @@ class MatchingEngine:
             self._bids.clear()
             self._asks.clear()
             self._sequence = 0
+        logger.debug("matching_engine_reset")
 
     def restore(self, market: str, order_id: int, user_id: int, side: str,
                 price: Decimal, remaining_qty: Decimal, sequence: int | None = None) -> None:
@@ -49,6 +53,10 @@ class MatchingEngine:
             item = BookOrder(order_id, user_id, side, Decimal(price), Decimal(remaining_qty), self._sequence)
             (self._bids if side == "BUY" else self._asks)[market].append(item)
             self._sort(market)
+        logger.debug(
+            "matching_engine_order_restored",
+            extra={"market": market, "order_id": order_id, "side": side},
+        )
 
     def _sort(self, market: str) -> None:
         self._bids[market].sort(key=lambda o: (-o.price, o.sequence))
@@ -78,6 +86,16 @@ class MatchingEngine:
             if incoming.remaining_qty > 0:
                 own.append(incoming)
                 self._sort(market)
+            logger.debug(
+                "matching_engine_submitted",
+                extra={
+                    "market": market,
+                    "order_id": incoming.order_id,
+                    "side": incoming.side,
+                    "matches": len(matches),
+                    "remaining_qty": str(incoming.remaining_qty),
+                },
+            )
             return matches
 
     def cancel(self, market: str, order_id: int) -> bool:
@@ -86,7 +104,15 @@ class MatchingEngine:
                 for item in list(book):
                     if item.order_id == order_id:
                         book.remove(item)
+                        logger.debug(
+                            "matching_engine_order_cancelled",
+                            extra={"market": market, "order_id": order_id},
+                        )
                         return True
+            logger.warning(
+                "matching_engine_order_not_found",
+                extra={"market": market, "order_id": order_id},
+            )
             return False
 
     def snapshot(self) -> dict[str, list[BookOrder]]:

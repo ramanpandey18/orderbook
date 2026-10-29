@@ -53,6 +53,7 @@ def main() -> None:
         if published:
             logger.info("Outbox batch published", extra={"published": published})
         else:
+            logger.debug("Outbox batch empty; sleeping")
             time.sleep(settings.outbox_poll_seconds)
     logger.info("Outbox publisher stopped")
 

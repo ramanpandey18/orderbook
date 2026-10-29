@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Generator
 
 from fastapi import Depends, Header, HTTPException, Request
@@ -9,6 +10,8 @@ from app.db.session import SessionLocal
 from app.domain.models import User
 from app.services import auth_service
 from app.services.rate_limit import RateLimitExceeded, enforce
+
+logger = logging.getLogger(__name__)
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -42,6 +45,7 @@ def get_current_user_model(
             user_id = int(payload["sub"])
         except (auth_service.AuthError, KeyError, TypeError, ValueError) as exc:
             message = getattr(exc, "message", "Invalid or expired token")
+            logger.warning("access_token_invalid", extra={"detail": message})
             raise _unauthorized(message) from exc
 
         user = db.get(User, user_id)
@@ -50,8 +54,10 @@ def get_current_user_model(
             or not user.is_active
             or user.token_version != payload.get("token_version")
         ):
+            logger.warning("access_token_rejected", extra={"user_id": user_id})
             raise _unauthorized("Invalid or expired token")
         request.state.user_id = user.id
+        logger.debug("request_authenticated", extra={"user_id": user.id})
         return user
 
     if request.headers.get("authorization") is not None:
@@ -68,6 +74,9 @@ def get_current_user_model(
         if user is None or not user.is_active:
             raise _unauthorized("Unknown or inactive user")
         request.state.user_id = user.id
+        logger.debug(
+            "request_authenticated_demo", extra={"user_id": user.id}
+        )
         return user
 
     raise _unauthorized()
@@ -81,6 +90,10 @@ def _enforce_or_429(key: str, rate: float, burst: int, cost: int = 1) -> None:
     try:
         enforce(key, rate, burst, cost)
     except RateLimitExceeded as exc:
+        logger.warning(
+            "rate_limit_exceeded",
+            extra={"key": key, "retry_after": exc.decision.retry_after},
+        )
         raise HTTPException(
             429,
             "Rate limit exceeded",

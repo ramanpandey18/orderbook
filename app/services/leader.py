@@ -6,9 +6,13 @@ This is a cooperative lease, not a fencing token: a paused old leader could
 still believe it is the leader. Real deployments should pair this with a
 monotonic fencing token on every write.
 """
+import logging
+
 from sqlalchemy import text
 
 from app.db.session import engine
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_LOCK_KEY = 0x45584348414E4745  # "EXCHANGE"
 
@@ -27,9 +31,13 @@ class SingleWriterLease:
         )
         if not acquired:
             connection.close()
+            logger.warning(
+                "single_writer_lease_not_acquired", extra={"lock_key": self.key}
+            )
             return False
 
         self._connection = connection
+        logger.info("single_writer_lease_acquired", extra={"lock_key": self.key})
         return True
 
     def release(self) -> None:
@@ -42,3 +50,6 @@ class SingleWriterLease:
         finally:
             self._connection.close()
             self._connection = None
+            logger.info(
+                "single_writer_lease_released", extra={"lock_key": self.key}
+            )

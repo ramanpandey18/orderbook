@@ -53,7 +53,7 @@ services:
       RATE_LIMIT_BACKEND: ${RATE_LIMIT_BACKEND:-auto}
       MAX_DEPOSIT_AMOUNT: ${MAX_DEPOSIT_AMOUNT:-1000000000}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      LOG_JSON: ${LOG_JSON:-true}
+      LOG_JSON: ${LOG_JSON:-false}
       METRICS_ENABLED: ${METRICS_ENABLED:-true}
     ports:
       - "8000:8000"
@@ -87,7 +87,7 @@ services:
       RABBITMQ_USER: exchange
       RABBITMQ_PASSWORD: exchange
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      LOG_JSON: ${LOG_JSON:-true}
+      LOG_JSON: ${LOG_JSON:-false}
       WORKER_METRICS_PORT: ${WORKER_METRICS_PORT:-9101}
     ports:
       - "9101:9101"

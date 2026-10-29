@@ -1,4 +1,5 @@
 """Cross-checks between the derived in-memory book, the database, and the ledger."""
+import logging
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -6,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.domain.models import LedgerEntry, Market, Order, UserAccount
 from app.services.matching_engine import MatchingEngine
+
+logger = logging.getLogger(__name__)
 
 
 def _ledger_total(db: Session, user_id: int, asset: str, dimension: str) -> Decimal:
@@ -74,4 +77,11 @@ def reconcile(db: Session, engine: MatchingEngine) -> dict:
                 f"{account.user_id} {account.asset}"
             )
 
+    if problems:
+        logger.error(
+            "reconciliation_failed",
+            extra={"problem_count": len(problems), "problems": problems},
+        )
+    else:
+        logger.info("reconciliation_passed")
     return {"ok": not problems, "problems": problems}

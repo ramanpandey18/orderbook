@@ -46,7 +46,11 @@ class Settings(BaseSettings):
 
     # Observability.
     log_level: str = "INFO"
-    log_json: bool = True
+    log_json: bool = False
+    log_format: str = (
+        "%(asctime)s | %(levelname)-8s | %(name)s | "
+        "request_id=%(request_id)s | %(message)s"
+    )
     metrics_enabled: bool = True
     worker_metrics_port: int = 9101
 

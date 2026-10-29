@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from decimal import Decimal
 from threading import RLock
 
@@ -11,6 +12,8 @@ from app.domain.models import LedgerEntry, Market, Order, Trade, UserAccount
 from app.services import outbox
 from app.services.integrations import invalidate_market_cache
 from app.services.matching_engine import BookOrder, MatchingEngine
+
+logger = logging.getLogger(__name__)
 
 # Serializes order placement/cancel operations within this one process.
 # Cross-process safety comes from the single-writer lease (see services/leader.py).
@@ -115,6 +118,16 @@ class OrderService:
         with exchange_lock:
             qty, price = Decimal(qty), Decimal(price)
             request_hash = self.request_hash(market_id, side, qty, price)
+            logger.debug(
+                "order_place_started",
+                extra={
+                    "user_id": user_id,
+                    "market_id": market_id,
+                    "side": side,
+                    "qty": str(qty),
+                    "price": str(price),
+                },
+            )
 
             if idempotency_key is not None:
                 existing = db.scalar(
@@ -124,6 +137,10 @@ class OrderService:
                     )
                 )
                 if existing is not None:
+                    logger.info(
+                        "order_idempotent_replay",
+                        extra={"user_id": user_id, "order_id": existing.id},
+                    )
                     return self._replay(
                         existing, market_id, side, qty, price, request_hash
                     )
@@ -339,6 +356,19 @@ class OrderService:
                 )
 
                 db.commit()
+                logger.info(
+                    "order_placed",
+                    extra={
+                        "order_id": order.id,
+                        "user_id": user_id,
+                        "market_id": market_id,
+                        "side": side,
+                        "status": order.status,
+                        "qty": str(qty),
+                        "price": str(price),
+                        "trades": len(event_trades),
+                    },
+                )
                 metrics.ORDER_PLACEMENTS.labels(
                     side=side, status=order.status
                 ).inc()
@@ -352,6 +382,11 @@ class OrderService:
                     metrics.TRADES.labels(market=market.symbol).inc(len(event_trades))
             except IntegrityError as exc:
                 db.rollback()
+                logger.warning(
+                    "order_place_integrity_error",
+                    extra={"user_id": user_id, "market_id": market_id},
+                    exc_info=True,
+                )
                 if book_touched:
                     self.rebuild(db)
                 if idempotency_key is not None:
@@ -362,6 +397,10 @@ class OrderService:
                         )
                     )
                     if existing is not None:
+                        logger.info(
+                            "order_idempotent_replay_after_conflict",
+                            extra={"user_id": user_id, "order_id": existing.id},
+                        )
                         return self._replay(
                             existing, market_id, side, qty, price, request_hash
                         )
@@ -370,6 +409,10 @@ class OrderService:
                 ) from exc
             except Exception:
                 db.rollback()
+                logger.exception(
+                    "order_place_failed",
+                    extra={"user_id": user_id, "market_id": market_id},
+                )
                 if book_touched:
                     # The in-memory book may have advanced; rebuild it from the
                     # committed database state so both stay consistent.
@@ -438,6 +481,16 @@ class OrderService:
                     {"market_id": order.market_id, "symbol": market.symbol},
                 )
                 db.commit()
+                logger.info(
+                    "order_cancelled",
+                    extra={
+                        "order_id": order.id,
+                        "user_id": user_id,
+                        "market_id": order.market_id,
+                        "side": order.side,
+                        "unlocked": str(unlock),
+                    },
+                )
                 metrics.ORDER_CANCELLATIONS.labels(side=order.side).inc()
             except ExchangeError:
                 db.rollback()
@@ -445,6 +498,10 @@ class OrderService:
                 raise
             except Exception:
                 db.rollback()
+                logger.exception(
+                    "order_cancel_failed",
+                    extra={"order_id": order_id, "user_id": user_id},
+                )
                 self.rebuild(db)
                 raise
 
@@ -470,3 +527,4 @@ class OrderService:
                 order.remaining_qty,
                 order.id,
             )
+        logger.debug("order_book_rebuilt", extra={"resting_orders": len(rows)})

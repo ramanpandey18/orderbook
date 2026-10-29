@@ -37,6 +37,15 @@ class ObservabilityMiddleware:
         start = time.perf_counter()
         status_code = 500
         metrics.HTTP_IN_FLIGHT.inc()
+        client = scope.get("client")
+        self.logger.debug(
+            "http_request_started",
+            extra={
+                "http_method": scope.get("method", "GET"),
+                "http_path": scope.get("path", ""),
+                "client_ip": client[0] if client else "-",
+            },
+        )
 
         async def send_wrapper(message):
             nonlocal status_code

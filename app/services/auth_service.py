@@ -1,4 +1,5 @@
 import hashlib
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -14,6 +15,8 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.domain.models import Market, RefreshToken, User, UserAccount
 from app.domain.schemas import EMAIL_PATTERN
+
+logger = logging.getLogger(__name__)
 
 _hasher = PasswordHasher(
     time_cost=3,
@@ -145,6 +148,7 @@ def issue_tokens(db: Session, user: User) -> dict:
         )
     )
     db.commit()
+    logger.info("tokens_issued", extra={"user_id": user.id})
     return _token_response(access, refresh)
 
 
@@ -156,11 +160,16 @@ def rotate_refresh_token(db: Session, token: str) -> dict:
         .with_for_update()
     )
     if row is None or row.token_hash != _token_hash(token):
+        logger.warning("refresh_token_invalid", extra={"jti": payload.get("jti")})
         raise AuthError("Invalid refresh token")
 
     if row.revoked_at is not None:
         _revoke_family(db, row.family_id)
         db.commit()
+        logger.error(
+            "refresh_token_reuse_detected",
+            extra={"user_id": row.user_id, "family_id": row.family_id},
+        )
         raise AuthError("Refresh token reuse detected")
 
     now = _now()
@@ -190,6 +199,10 @@ def rotate_refresh_token(db: Session, token: str) -> dict:
         )
     )
     db.commit()
+    logger.info(
+        "refresh_token_rotated",
+        extra={"user_id": user.id, "family_id": row.family_id},
+    )
     return _token_response(access, refresh)
 
 
@@ -202,6 +215,7 @@ def _revoke_family(db: Session, family_id: str) -> None:
         )
         .values(revoked_at=_now())
     )
+    logger.debug("refresh_token_family_revoked", extra={"family_id": family_id})
 
 
 def revoke_refresh_token(db: Session, user_id: int, token: str) -> None:
@@ -216,9 +230,11 @@ def revoke_refresh_token(db: Session, user_id: int, token: str) -> None:
         or row.user_id != user_id
         or row.token_hash != _token_hash(token)
     ):
+        logger.warning("logout_token_invalid", extra={"user_id": user_id})
         raise AuthError("Invalid refresh token")
     _revoke_family(db, row.family_id)
     db.commit()
+    logger.info("logout_token_revoked", extra={"user_id": user_id})
 
 
 def logout_all(db: Session, user: User) -> None:
@@ -232,13 +248,16 @@ def logout_all(db: Session, user: User) -> None:
         .values(revoked_at=_now())
     )
     db.commit()
+    logger.info("logout_all_users", extra={"user_id": user.id})
 
 
 def register_user(db: Session, name: str, email: str, password: str) -> User:
     email = normalize_email(email)
     if not EMAIL_PATTERN.match(email):
+        logger.warning("registration_invalid_email")
         raise AuthError("Invalid email address", 422)
     if db.scalar(select(User.id).where(User.email == email)) is not None:
+        logger.warning("registration_duplicate_email")
         raise AuthError("Email already registered", 409)
 
     user = User(
@@ -273,6 +292,7 @@ def register_user(db: Session, name: str, email: str, password: str) -> User:
     )
     db.commit()
     db.refresh(user)
+    logger.info("user_created", extra={"user_id": user.id, "email": user.email})
     return user
 
 
@@ -280,10 +300,13 @@ def authenticate_user(db: Session, email: str, password: str) -> User | None:
     user = db.scalar(select(User).where(User.email == normalize_email(email)))
     if user is None or not user.password_hash:
         verify_password(password, _dummy_password_hash())
+        logger.debug("authenticate_user_unknown_email")
         return None
     if not verify_password(password, user.password_hash):
+        logger.debug("authenticate_user_bad_password", extra={"user_id": user.id})
         return None
     if not user.is_active:
+        logger.warning("authenticate_user_inactive", extra={"user_id": user.id})
         return None
     return user
 

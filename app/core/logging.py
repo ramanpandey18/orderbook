@@ -1,3 +1,10 @@
+"""Application logging configuration.
+
+Uses the standard library ``logging`` module with ``basicConfig`` so every
+record is written to stdout/stream and therefore appears in ``docker logs``.
+Set ``LOG_LEVEL`` to control verbosity (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+and ``LOG_JSON=true`` for machine-readable output.
+"""
 import json
 import logging
 import sys
@@ -7,6 +14,12 @@ from datetime import UTC, datetime
 from app.core.config import settings
 
 request_id_ctx: ContextVar[str] = ContextVar("request_id", default="-")
+
+DEFAULT_LOG_FORMAT = (
+    "%(asctime)s | %(levelname)-8s | %(name)s | "
+    "request_id=%(request_id)s | %(message)s"
+)
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 _STANDARD_ATTRS = set(
     logging.LogRecord(
@@ -38,11 +51,12 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload, default=str)
 
 
-class TextFormatter(logging.Formatter):
-    def __init__(self) -> None:
-        super().__init__(
-            "%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s"
-        )
+def _configure_uvicorn(logger_name: str, level: int) -> None:
+    """Route uvicorn loggers through the root handler for a single format."""
+    uvicorn_logger = logging.getLogger(logger_name)
+    uvicorn_logger.handlers.clear()
+    uvicorn_logger.propagate = True
+    uvicorn_logger.setLevel(level)
 
 
 def configure_logging() -> None:
@@ -50,14 +64,32 @@ def configure_logging() -> None:
     if any(getattr(handler, "_exchange_handler", False) for handler in root.handlers):
         return
 
-    root.setLevel(settings.log_level.upper())
-    handler = logging.StreamHandler(sys.stdout)
-    handler._exchange_handler = True
-    handler.addFilter(RequestIdFilter())
-    handler.setFormatter(JsonFormatter() if settings.log_json else TextFormatter())
-    root.addHandler(handler)
-    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
+    level = getattr(logging, settings.log_level.upper(), logging.INFO)
+    log_format = settings.log_format or DEFAULT_LOG_FORMAT
+
+    logging.basicConfig(
+        level=level,
+        format=log_format,
+        datefmt=DATE_FORMAT,
+        stream=sys.stdout,
+        force=True,
+    )
+
+    for handler in root.handlers:
+        handler._exchange_handler = True
+        handler.addFilter(RequestIdFilter())
+        if settings.log_json:
+            handler.setFormatter(JsonFormatter())
+
+    logging.getLogger("uvicorn").setLevel(level)
+    _configure_uvicorn("uvicorn.error", level)
+    _configure_uvicorn("uvicorn.access", logging.WARNING)
     logging.getLogger("pika").setLevel(logging.WARNING)
+
+    root.info(
+        "logging_configured",
+        extra={"log_level": settings.log_level.upper(), "log_json": settings.log_json},
+    )
 
 
 def set_request_id(request_id: str) -> None:

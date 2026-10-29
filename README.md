@@ -267,9 +267,16 @@ Rate limiting uses token buckets:
 - Every HTTP response includes `X-Request-ID`. An inbound `X-Request-ID` is
   echoed; otherwise one is generated. The same id is attached to every log
   record produced while handling the request.
-- Logs are JSON by default (`LOG_JSON=true`). Set `LOG_LEVEL` to control
-  verbosity. Health and metrics endpoints are excluded from request logs to
-  avoid scrape noise.
+- Logging uses Python's standard `logging` module with `logging.basicConfig`.
+  Logs are plain text by default with the custom format
+  `%(asctime)s | %(levelname)-8s | %(name)s | request_id=%(request_id)s | %(message)s`.
+  Set `LOG_FORMAT` to override it, `LOG_LEVEL` to control verbosity
+  (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`), and `LOG_JSON=true` for
+  structured JSON output.
+- All logs are written to stdout, so inside Docker they are visible with
+  `docker compose logs -f api` and `docker compose logs -f worker`.
+  Health and metrics endpoints are excluded from request logs to avoid scrape
+  noise.
 - `GET /metrics` exposes:
   - `exchange_http_requests_total` and
     `exchange_http_request_duration_seconds` by method and route template

@@ -39,6 +39,15 @@ def enqueue(
         next_attempt_at=now,
     )
     db.add(event)
+    logger.debug(
+        "outbox_event_enqueued",
+        extra={
+            "event_id": event.event_id,
+            "event_type": event_type,
+            "aggregate_type": aggregate_type,
+            "aggregate_id": aggregate_id,
+        },
+    )
     return event
 
 
@@ -106,6 +115,10 @@ def drain_once(
             row.published_at = now
             row.last_error = None
             published += 1
+            logger.debug(
+                "outbox_event_published",
+                extra={"event_id": row.event_id, "event_type": row.event_type},
+            )
             metrics.OUTBOX_EVENTS.labels(
                 event_type=row.event_type, result="published"
             ).inc()

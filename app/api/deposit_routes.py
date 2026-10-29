@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Path
 from sqlalchemy.orm import Session
 
@@ -7,6 +9,7 @@ from app.domain.schemas import DepositRequest, DepositResponse
 from app.services import deposit_service
 
 router = APIRouter(prefix="/accounts", tags=["deposits"])
+logger = logging.getLogger(__name__)
 
 DEPOSIT_USER_LIMIT = [
     Depends(
@@ -23,6 +26,10 @@ def _handle_deposit_error(fn):
     try:
         return fn()
     except deposit_service.DepositError as exc:
+        logger.warning(
+            "deposit_error",
+            extra={"status_code": exc.status_code, "detail": exc.message},
+        )
         raise HTTPException(exc.status_code, exc.message) from exc
 
 
@@ -44,6 +51,15 @@ def create_deposit(
         max_length=100,
     ),
 ):
+    logger.info(
+        "deposit_requested",
+        extra={
+            "user_id": user_id,
+            "asset": asset,
+            "amount": str(body.amount),
+            "idempotency_key": idempotency_key,
+        },
+    )
     return _handle_deposit_error(
         lambda: deposit_service.deposit(
             db, user_id, asset, body.amount, idempotency_key
