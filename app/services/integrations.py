@@ -5,6 +5,7 @@ outbox; the dedicated publisher worker calls ``publish_event``. A broker outage
 therefore delays delivery instead of rolling back a committed order. Delivery is
 at-least-once and consumers deduplicate on ``event_id``.
 """
+
 import json
 import logging
 from typing import Any
@@ -18,15 +19,22 @@ try:
     from redis.exceptions import RedisError
 except ImportError:  # Allows tests to run before optional infra dependencies are installed.
     redis = None
+
     class RedisError(Exception):
         pass
+
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-_redis = (redis.Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1)
-          if redis is not None else None)
+_redis = (
+    redis.Redis.from_url(
+        settings.redis_url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1
+    )
+    if redis is not None
+    else None
+)
 
 
 def redis_ping() -> bool:
@@ -80,9 +88,13 @@ def rabbitmq_ping() -> bool:
     try:
         credentials = pika.PlainCredentials(settings.rabbitmq_user, settings.rabbitmq_password)
         params = pika.ConnectionParameters(
-            host=settings.rabbitmq_host, port=settings.rabbitmq_port,
-            credentials=credentials, heartbeat=5, socket_timeout=1,
-            blocked_connection_timeout=1, connection_attempts=1,
+            host=settings.rabbitmq_host,
+            port=settings.rabbitmq_port,
+            credentials=credentials,
+            heartbeat=5,
+            socket_timeout=1,
+            blocked_connection_timeout=1,
+            connection_attempts=1,
         )
         connection = pika.BlockingConnection(params)
         return bool(connection.is_open)
@@ -102,9 +114,13 @@ def publish_event(event_type: str, payload: dict) -> bool:
     try:
         credentials = pika.PlainCredentials(settings.rabbitmq_user, settings.rabbitmq_password)
         params = pika.ConnectionParameters(
-            host=settings.rabbitmq_host, port=settings.rabbitmq_port,
-            credentials=credentials, heartbeat=10, blocked_connection_timeout=2,
-            socket_timeout=2, connection_attempts=1,
+            host=settings.rabbitmq_host,
+            port=settings.rabbitmq_port,
+            credentials=credentials,
+            heartbeat=10,
+            blocked_connection_timeout=2,
+            socket_timeout=2,
+            connection_attempts=1,
         )
         connection = pika.BlockingConnection(params)
         channel = connection.channel()
@@ -116,7 +132,8 @@ def publish_event(event_type: str, payload: dict) -> bool:
         # basic_publish raises NackError/UnroutableError on failure when confirms
         # are enabled; otherwise it returns None, so do not use its return value.
         channel.basic_publish(
-            exchange="exchange.events", routing_key=event_type.lower(),
+            exchange="exchange.events",
+            routing_key=event_type.lower(),
             body=json.dumps(message, default=str),
             properties=pika.BasicProperties(delivery_mode=2, content_type="application/json"),
             mandatory=True,
