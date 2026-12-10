@@ -12,6 +12,66 @@ and an append-only ledger.
 > `X-User-ID` identity header is available only when
 > `ALLOW_DEMO_IDENTITY=true`.
 
+## Trading philosophy (personal notes)
+
+> Personal trading notes, moved here from the `dsa-practice` README. They are
+> context for why this exchange project exists — **not financial advice**, and
+> not a strategy implemented by this codebase (this project is the matching
+> engine, ledger, and APIs described below).
+
+### Core Strategy
+
+- Trade counter-trend rallies only
+  - Short rallies in bear markets
+  - Buy pullbacks in bull markets
+- Buy heavily during bear markets (accumulation)
+- Sell aggressively during bull markets (distribution)
+
+### Market Cycle Awareness
+
+- Bull markets typically follow Bitcoin halving years
+- Bear markets usually begin after the bull year (mid-cycle)
+- Use this cycle timing for both accumulation and distribution decisions
+
+### Portfolio Rules
+
+- Treat BTC & ETH as core savings — never sell all
+- Everything else is for trading
+
+### Life & Markets Philosophy
+
+Treat altcoins as opportunities only. Buy low, sell high. Perhaps.
+
+### My Strategy: "Cycle-Aligned Swing Trade"
+
+The core idea is simple — the cycle tells you the bias, the chart tells you the entry.
+
+#### Layer 2 — The Only Setup You Need to Learn
+
+"Support Retest Long" / "Resistance Retest Short"
+
+This is the most reliable, beginner-friendly swing setup that works beautifully on BTC and ETH.
+
+For a Long (in bull cycle):
+
+1. BTC/ETH makes a move up, then pulls back
+2. Price comes back to a known support level (previous high, round number, demand zone)
+3. RSI cools down to 40–50 range (not oversold, just reset)
+4. Price shows a rejection candle at support (hammer, engulfing, pin bar)
+5. Enter. Stop loss just below support. Target: previous high or next resistance.
+
+For a Short (in bear cycle): Mirror image — price bounces to resistance, RSI hits 55–65, rejection candle, enter short.
+
+#### Layer 3 — Your 3 Confirmation Checklist
+
+Before entering ANY trade, all 3 must be true:
+
+1. Cycle agrees — bias matches your trade direction
+2. Price is at a level — support for long, resistance for short. Not in the middle of nowhere
+3. RSI confirms — not overbought on a long entry, not oversold on a short entry
+
+If even one is missing, you skip the trade. This is your filter against impulse trades.
+
 ## What this version guarantees
 
 - **One transaction per command:** reservation, matching, settlement, order
